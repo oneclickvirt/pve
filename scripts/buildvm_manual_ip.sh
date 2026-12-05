@@ -59,16 +59,25 @@ init_params() {
         _yellow "IPV4地址未手动指定"
         exit 1
     else
-        user_ip=$(echo "$extra_ip" | cut -d'/' -f1)
-        user_ip_range=$(echo "$extra_ip" | cut -d'/' -f2)
-        if is_ipv4 "$user_ip"; then
-            _green "This IPV4 address will be used: ${user_ip}"
-            _green "将使用此IPV4地址: ${user_ip}"
-        else
-            _yellow "IPV4 addresses do not conform to the rules"
-            _yellow "IPV4地址不符合规则"
+        if [[ "$extra_ip" != */* ]]; then
+            _red "Error: IPv4 address must include CIDR subnet mask (e.g., 188.165.136.103/32)."
+            _red "错误：IPv4地址必须包含子网掩码（例如 188.165.136.103/32）。"
             exit 1
         fi
+        user_ip=$(echo "$extra_ip" | cut -d'/' -f1)
+        user_ip_range=$(echo "$extra_ip" | cut -d'/' -f2)
+        if ! is_ipv4 "$user_ip"; then
+            _red "Error: IPv4 address does not conform to the rules: ${user_ip}"
+            _red "错误：IPv4地址不符合规则: ${user_ip}"
+            exit 1
+        fi
+        if ! [[ "$user_ip_range" =~ ^[0-9]+$ ]] || [ "$user_ip_range" -lt 1 ] || [ "$user_ip_range" -gt 32 ]; then
+            _red "Error: Subnet mask must be an integer between 1 and 32 (got: ${user_ip_range})."
+            _red "错误：子网掩码必须是 1 到 32 之间的整数（当前值: ${user_ip_range}）。"
+            exit 1
+        fi
+        _green "This IPV4 address will be used: ${user_ip}/${user_ip_range}"
+        _green "将使用此IPV4地址: ${user_ip}/${user_ip_range}"
     fi
     if [ ! -d "qcow" ]; then
         mkdir qcow
