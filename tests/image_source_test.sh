@@ -45,21 +45,30 @@ get_new_images() { return 1; }; get_system_tag_images() { return 1; }
 # Exercise the real atomic downloader: HTTP failure preserves the old cache,
 # while a CDN failure falls back to the direct origin before retrying.
 sleep() { :; }; cdn_success_url=https://cdn.invalid/
-accepted=https://origin.invalid/image.qcow2; calls=()
+accepted=https://origin.invalid/image.qcow2
 curl() {
     local output="" url="${!#}"
-    calls+=("$url")
+    printf '%s\n' "$url" >>"$work_dir/download-calls"
     while (($#)); do
         if [[ "$1" == -o ]]; then output="$2"; shift; fi
         shift
     done
-    printf 'partial' >"$output"
-    [[ "$url" == "$accepted" ]] || return 22
-    printf 'valid-image' >"$output"
+    case "$url" in
+        "$accepted") printf 'valid-image' >"$output"; printf 200 ;;
+        "${DUFS_MIRROR_BASE%/}/"*) printf '<!DOCTYPE html><title>Error</title>' >"$output"; printf 200 ;;
+        https://cdn.invalid/*) printf 'partial' >"$output"; printf 503; return 22 ;;
+        *) printf 'partial' >"$output"; printf 404; return 22 ;;
+    esac
 }
 printf existing >"$work_dir/image"
 real_download "${cdn_success_url}${accepted}" "$work_dir/image"
-assert_eq "${#calls[@]}" 2; assert_eq "$(cat "$work_dir/image")" valid-image
+assert_eq "$(cat "$work_dir/download-calls")" "$(printf '%s\n' "${cdn_success_url}${accepted}" "$accepted")"
+assert_eq "$(cat "$work_dir/image")" valid-image
+accepted=https://github.com/oneclickvirt/pve_kvm_images/releases/download/debian/debian12.qcow2
+: >"$work_dir/download-calls"
+real_download "${cdn_success_url}${accepted}" "$work_dir/image"
+assert_eq "$(cat "$work_dir/download-calls")" "$(printf '%s\n' https://www.spiritlhl.com/pve/kvm/debian/amd64/debian12.qcow2 "${cdn_success_url}${accepted}" "$accepted")"
+assert_eq "$(cat "$work_dir/image")" valid-image
 accepted=unavailable
 if real_download https://origin.invalid/image.qcow2 "$work_dir/image"; then exit 1; fi
 assert_eq "$(cat "$work_dir/image")" valid-image

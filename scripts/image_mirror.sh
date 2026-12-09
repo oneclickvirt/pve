@@ -69,11 +69,9 @@ image_mirror_candidates_for_url() {
             _mirror_release=${_mirror_origin#*/releases/download/}
             _mirror_tag=${_mirror_release%%/*}
             _mirror_asset=${_mirror_release#*/}
-            _mirror_path=$(image_mirror_path_for_release "$_mirror_repo" "$_mirror_tag" "$_mirror_asset") || {
-                printf '%s\n' "$_mirror_url"
-                return 0
-            }
-            image_mirror_url "$_mirror_path"
+            if _mirror_path=$(image_mirror_path_for_release "$_mirror_repo" "$_mirror_tag" "$_mirror_asset"); then
+                image_mirror_url "$_mirror_path"
+            fi
             printf '%s\n' "$_mirror_url"
             _mirror_canonical="https://github.com/oneclickvirt/${_mirror_origin}"
             [ "$_mirror_canonical" = "$_mirror_url" ] || printf '%s\n' "$_mirror_canonical"
@@ -93,6 +91,11 @@ image_mirror_candidates_for_url() {
             ;;
         *)
             printf '%s\n' "$_mirror_url"
+            if [ -n "${cdn_success_url:-}" ]; then
+                case "$_mirror_url" in
+                    "$cdn_success_url"https://*) printf '%s\n' "${_mirror_url#"$cdn_success_url"}" ;;
+                esac
+            fi
             ;;
     esac
 }
@@ -111,36 +114,83 @@ EOF_CANDIDATES
 )
 
 image_mirror_download_url() (
-    image_mirror_download_candidates "$1" <<EOF_CANDIDATES
-$(image_mirror_candidates_for_url "$2")
+    _mirror_output=$1
+    _mirror_url=$2
+    shift 2
+    image_mirror_download_candidates "$_mirror_output" "$@" <<EOF_CANDIDATES
+$(image_mirror_candidates_for_url "$_mirror_url")
 EOF_CANDIDATES
 )
 
 # A subshell owns its temporary-file trap, leaving the caller's traps intact.
 image_mirror_download_candidates() (
     _mirror_output=$1
-    _mirror_tmp=$(mktemp "${_mirror_output}.dufs.XXXXXX") || return 1
-    trap 'rm -f -- "$_mirror_tmp"' 0
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    _mirror_attempts=${2:-4}
+    _mirror_delay=1
+    shift "$#"
     _mirror_seen='|'
     while IFS= read -r _mirror_candidate; do
         [ -n "$_mirror_candidate" ] || continue
         case "$_mirror_seen" in *"|$_mirror_candidate|"*) continue ;; esac
         _mirror_seen="$_mirror_seen$_mirror_candidate|"
-        printf '[image-mirror] trying %s\n' "$_mirror_candidate" >&2
-        # A failed primary must yield promptly to the historical sources.
-        case "$_mirror_candidate" in
-            "${DUFS_MIRROR_BASE%/}/"*)
-                set -- --retry 0 --connect-timeout "${DUFS_MIRROR_CONNECT_TIMEOUT:-5}" \
-                    --speed-time "${DUFS_MIRROR_IDLE_TIMEOUT:-30}" --speed-limit 1024 ;;
-            *) set -- --retry 3 --retry-all-errors --connect-timeout 20 ;;
-        esac
-        if curl -fL "$@" --max-time "${DUFS_DOWNLOAD_MAX_TIME:-86400}" -o "$_mirror_tmp" "$_mirror_candidate" && [ -s "$_mirror_tmp" ]; then
-            mv -f "$_mirror_tmp" "$_mirror_output"
-            return 0
+        set -- "$@" "$_mirror_candidate"
+    done
+
+    _mirror_tmp=$(mktemp "${_mirror_output}.dufs.XXXXXX") || return 1
+    trap 'rm -f -- "$_mirror_tmp"' 0
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    _mirror_unreachable=false
+    while [ "$_mirror_attempts" -gt 0 ] && [ "$#" -gt 0 ]; do
+        # Each candidate gets one attempt before any transient failures are retried.
+        for _mirror_candidate do
+            shift
+            case "$_mirror_candidate" in
+                "${DUFS_MIRROR_BASE%/}/"*)
+                    [ "$_mirror_unreachable" = false ] || continue
+                    _mirror_primary=true
+                    _mirror_connect=${DUFS_MIRROR_CONNECT_TIMEOUT:-3}
+                    _mirror_idle=${DUFS_MIRROR_IDLE_TIMEOUT:-10}
+                    ;;
+                *)
+                    _mirror_primary=false
+                    _mirror_connect=${DUFS_FALLBACK_CONNECT_TIMEOUT:-8}
+                    _mirror_idle=${DUFS_FALLBACK_IDLE_TIMEOUT:-20}
+                    ;;
+            esac
+
+            printf '[image-mirror] trying %s\n' "$_mirror_candidate" >&2
+            if _mirror_http=$(curl -fL --retry 0 --connect-timeout "$_mirror_connect" \
+                --speed-time "$_mirror_idle" --speed-limit 1024 \
+                --max-time "${DUFS_DOWNLOAD_MAX_TIME:-86400}" -w '%{http_code}' \
+                -o "$_mirror_tmp" -- "$_mirror_candidate"); then
+                if [ -s "$_mirror_tmp" ] &&
+                    ! LC_ALL=C head -c 512 "$_mirror_tmp" | LC_ALL=C grep -aEiq '<!doctype[[:space:]]+html|<html([[:space:]>]|$)'; then
+                    mv -f -- "$_mirror_tmp" "$_mirror_output"
+                    return $?
+                fi
+                printf '[image-mirror] empty or HTML response from %s\n' "$_mirror_candidate" >&2
+            else
+                _mirror_rc=$?
+                if [ "$_mirror_primary" = true ]; then
+                    case "$_mirror_rc" in
+                        5|6|7|28|35|60) _mirror_unreachable=true ;;
+                    esac
+                else
+                    case "$_mirror_rc:$_mirror_http" in
+                        5:*|6:*|7:*|18:*|28:*|35:*|52:*|55:*|56:*|22:408|22:429|22:5??)
+                            set -- "$@" "$_mirror_candidate"
+                            ;;
+                    esac
+                fi
+            fi
+            rm -f -- "$_mirror_tmp"
+        done
+        _mirror_attempts=$((_mirror_attempts - 1))
+        if [ "$_mirror_attempts" -gt 0 ] && [ "$#" -gt 0 ]; then
+            sleep "$_mirror_delay"
+            _mirror_delay=$((_mirror_delay * 2))
         fi
-        rm -f "$_mirror_tmp"
     done
     printf '[image-mirror] all candidates failed for %s\n' "$_mirror_output" >&2
     return 1
