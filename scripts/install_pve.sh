@@ -1360,7 +1360,53 @@ disable_pve_enterprise_sources() {
     return 0
 }
 
+# Debian 10 and 11 moved signed packages to the archive. The live
+# bullseye-security index can still return 200 while individual .debs are 404.
+archive_legacy_debian_sources() {
+    local version="$1" apt_dir="$2" file staged
+    case "$version" in 10|11) ;; *) return 0 ;; esac
+    for file in "$apt_dir/sources.list" "$apt_dir"/sources.list.d/*.list; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        staged=$(mktemp "$file.ocv.XXXXXX") || return 1
+        if ! awk -v version="$version" '
+            /^[[:space:]]*deb(-src)?[[:space:]]/ {
+                # Preserve options, comments, whitespace, custom mirrors and
+                # any suites belonging to a different Debian release.
+                line = $0
+                sub(/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?/, "", line)
+                split(line, fields, /[[:space:]]+/)
+                uri = fields[1]
+                suite = fields[2]
+                if ((version == 10 && suite ~ /^buster($|-updates$|-backports$|\/updates$)/) ||
+                    (version == 11 && suite ~ /^bullseye-(security|updates|backports)$/)) {
+                    if (uri ~ /^https?:\/\/security\.debian\.org\/?$/ && suite ~ /^(buster\/updates|bullseye-security)$/) {
+                        sub(/:\/\/security\.debian\.org\/?/, "://archive.debian.org/debian-security")
+                    } else if (uri ~ /^https?:\/\/(deb\.debian\.org|ftp\.debian\.org|security\.debian\.org|debian-archive\.trafficmanager\.net)\/debian(-security)?\/?$/) {
+                        sub(/:\/\/[^\/]+\/debian/, "://archive.debian.org/debian")
+                    }
+                }
+            }
+            { print }
+        ' "$file" > "$staged"; then
+            rm -f -- "$staged"
+            return 1
+        fi
+        if cmp -s "$file" "$staged"; then
+            rm -f -- "$staged"
+            continue
+        fi
+        if [ ! -e "$file.ocv-original" ]; then
+            cp -p -- "$file" "$file.ocv-original" || { rm -f -- "$staged"; return 1; }
+        fi
+        if ! chown --reference="$file" "$staged" || ! chmod --reference="$file" "$staged" || ! mv -f -- "$staged" "$file"; then
+            rm -f -- "$staged"
+            return 1
+        fi
+    done
+}
+
 fix_apt_issues1() {
+    archive_legacy_debian_sources "$(cut -d. -f1 /etc/debian_version)" /etc/apt || return 1
     disable_pve_enterprise_sources || return 1
     preserve_boot_kernels || return 1
     if ! apt-get update -o APT::Update::Error-Mode=any -o Acquire::Retries=3; then
