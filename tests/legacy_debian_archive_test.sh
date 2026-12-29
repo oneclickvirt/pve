@@ -36,3 +36,22 @@ archive_legacy_debian_sources 11 "$dir"
 cmp "$dir/after" "$dir/sources.list"
 cmp "$dir/original" "$dir/sources.list.ocv-original"
 test "$(stat -c%a "$dir/sources.list")" = 640
+
+# A cryptographically valid historical signature can still be expired. A
+# zero exit status alone must never allow the preflight to pass.
+eval "$(sed -n '/^check_stretch_pve_archive() (/,/^)/p' "$root/scripts/install_pve.sh")"
+_red() { printf '%s\n' "$*"; }
+curl() { printf 'called\n' >>"$dir/requests"; }
+gpgv() { printf '[GNUPG:] %s test\n' "$status"; }
+status=EXPKEYSIG
+check_stretch_pve_archive 10 x86_64
+check_stretch_pve_archive 9 aarch64
+test ! -e "$dir/requests"
+if check_stretch_pve_archive 9 x86_64 >"$dir/result"; then exit 1; fi
+grep -q EXPKEYSIG "$dir/result"
+status=BADSIG
+if check_stretch_pve_archive 9 x86_64; then exit 1; fi
+status=GOODSIG
+check_stretch_pve_archive 9 x86_64
+curl() { return 22; }
+if check_stretch_pve_archive 9 x86_64; then exit 1; fi

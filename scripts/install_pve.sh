@@ -79,6 +79,33 @@ if [ $pct_status -eq 0 ] && [ $qm_status -eq 0 ] && [[ "${PVE_REPAIR_EXISTING:-f
     _yellow "如需修复未完成的安装，请使用 PVE_REPAIR_EXISTING=true 重新运行。"
     exit 0
 fi
+# The stretch archive has served an expired PVE 5 signing key. Check the
+# current signed metadata before the installer touches DNS or the host NIC.
+# gpgv may exit zero on EXPKEYSIG, so require a current GOODSIG as well.
+check_stretch_pve_archive() (
+    [ "$1" = 9 ] && [ "$2" = x86_64 ] || return 0
+    local dir file base=https://archive.proxmox.com/debian
+    dir=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$dir"' EXIT
+    for file in proxmox-ve-release-5.x.gpg pve/dists/stretch/InRelease; do
+        if command -v curl >/dev/null 2>&1; then
+            curl --proto '=https' -fsSL --max-time 30 "$base/$file" -o "$dir/${file##*/}" || return 1
+        else
+            wget --https-only -q -T 30 -t 1 "$base/$file" -O "$dir/${file##*/}" || return 1
+        fi
+    done
+    gpgv --status-fd 1 --keyring "$dir/proxmox-ve-release-5.x.gpg" "$dir/InRelease" >"$dir/status" || return 1
+    if grep -q '^\[GNUPG:\] EXPKEYSIG ' "$dir/status"; then
+        _red "PVE 5 archive signing key expired (EXPKEYSIG). Debian 9 的 PVE 5 归档签名密钥已过期。"
+        return 1
+    fi
+    grep -q '^\[GNUPG:\] GOODSIG ' "$dir/status"
+)
+if ! check_stretch_pve_archive "$(cut -d. -f1 /etc/debian_version 2>/dev/null)" "$(uname -m)"; then
+    _red "Cannot verify the PVE 5 archive. Use Debian 12 or 13. Do not disable APT signature checks."
+    _red "PVE 5 归档校验失败，建议使用 Debian 12 或 13。请保留 APT 签名校验。"
+    exit 1
+fi
 if [ ! -d /usr/local/bin ]; then
     mkdir -p /usr/local/bin
 fi
