@@ -3308,6 +3308,38 @@ clean_network_interfaces() {
     chattr +i "${PVE_NETWORK_INTERFACES_FILE:-/etc/network/interfaces}"
 }
 
+# On slow Bullseye cloud guests the eth0 udev helper can outlive the default
+# 120s settle timeout. ifupdown2 then skips networking entirely at boot.
+# Only extend the stock wait for this combination. Do not restart networking.
+configure_bullseye_cloud_udev_wait() {
+    local suite="$1" root="${2:-}" unit=ifupdown2-pre.service dir vendor tmp base
+    [[ "$suite" == bullseye ]] || return 0
+    [[ -f "$root/etc/cloud/cloud-init.disabled" && -x "$root/etc/network/cloud-ifupdown-helper" ]] || return 0
+    grep -Eq '^[[:space:]]*SUBSYSTEM=="net".*RUN\+="/etc/network/cloud-ifupdown-helper"' "$root/etc/udev/rules.d/75-cloud-ifupdown.rules" 2>/dev/null || return 0
+
+    vendor="$root/lib/systemd/system/$unit"
+    [[ -f "$vendor" && ! -L "$vendor" ]] || return 0
+    grep -Fxq 'TimeoutSec=180' "$vendor" && grep -Fxq 'ExecStart=/bin/udevadm settle' "$vendor" || return 0
+    [[ $(grep -Ec '^[[:space:]]*ExecStart[[:space:]]*=' "$vendor") == 1 ]] || return 0
+    for base in "$root/etc/systemd/system" "$root/run/systemd/system" "$root/usr/local/lib/systemd/system"; do
+        [[ ! -e "$base/$unit" && ! -L "$base/$unit" ]] || return 0
+    done
+    for base in "$root/etc/systemd/system" "$root/run/systemd/system" "$root/usr/local/lib/systemd/system" "$root/lib/systemd/system" "$root/usr/lib/systemd/system"; do
+        [[ ! -L "$base/$unit.d" ]] || return 0
+        if compgen -G "$base/$unit.d/*.conf" >/dev/null; then return 0; fi
+    done
+
+    dir="$root/etc/systemd/system/$unit.d"
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "$dir/.oneclickvirt.XXXXXXXX") || return 1
+    if ! printf '%s\n' '[Service]' 'TimeoutStartSec=450' 'ExecStart=' 'ExecStart=/bin/udevadm settle --timeout=400' >"$tmp" ||
+        ! chmod 0644 "$tmp" || ! ln "$tmp" "$dir/oneclickvirt-cloud-udev.conf"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    rm -f -- "$tmp"
+}
+
 # 安装额外软件包
 install_additional_packages() {
     /usr/local/bin/check-dns.sh
@@ -3329,6 +3361,7 @@ install_additional_packages() {
     install_package cloud-init
     apt-get remove os-prober -y
     rebuild_cloud_init
+    configure_bullseye_cloud_udev_wait "$version" || _yellow "Unable to extend the Bullseye cloud network startup wait"
     # install_package isc-dhcp-server
     chattr +i /etc/network/interfaces
 }
