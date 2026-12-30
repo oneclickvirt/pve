@@ -61,8 +61,8 @@ docker run --rm --entrypoint cat "$image" /usr/share/pve-container/build-info.js
 docker save "$image" -o "$work/image.tar"
 
 # Use the independently maintained test guest, and verify GitHub's asset digest.
-python3 - "$work/guest.qcow2" "$architecture" <<'PY'
-import hashlib,json,sys,urllib.request,subprocess
+python3 - "$work/guest.qcow2" "$architecture" "$ROOT_DIR/dockerfiles" <<'PY'
+import hashlib,json,sys,subprocess,os
 from pathlib import Path
 if sys.argv[2]=='arm64':
     base='https://cloud.debian.org/images/cloud/bookworm/latest/'
@@ -77,9 +77,10 @@ if sys.argv[2]=='arm64':
     path.with_suffix('.json').write_text(json.dumps({'name':name,'url':base+name,'sha512':digest,
         'qemu_guest_agent':'signed Debian package installed through first-boot cloud-init'},indent=2)+'\n')
     sys.exit(0)
-url='https://api.github.com/repos/oneclickvirt/pve_kvm_images/releases/tags/alpine'
-with urllib.request.urlopen(urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','User-Agent':'oneclickvirt-pve-validation'}),timeout=90) as response:
-    release=json.load(response)
+sys.path.insert(0,sys.argv[3])
+from release_guest import release_by_tag
+token=os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN','')
+release=release_by_tag('alpine',token or None)
 matches=[asset for asset in release['assets'] if asset['name']=='alpine3.22.qcow2']
 if len(matches)!=1 or not matches[0].get('digest','').startswith('sha256:'):
     raise RuntimeError('Missing verifiable runtime test guest')
