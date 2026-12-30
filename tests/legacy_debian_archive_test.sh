@@ -41,17 +41,21 @@ test "$(stat -c%a "$dir/sources.list")" = 640
 # zero exit status alone must never allow the preflight to pass.
 eval "$(sed -n '/^check_stretch_pve_archive() (/,/^)/p' "$root/scripts/install_pve.sh")"
 _red() { printf '%s\n' "$*"; }
-curl() { printf 'called\n' >>"$dir/requests"; }
+# The preflight sets a local dir and removes it on exit. Record calls outside it.
+request_log=$dir/requests
+curl_status=0
+curl() { printf 'called\n' >>"$request_log"; return "$curl_status"; }
 gpgv() { printf '[GNUPG:] %s test\n' "$status"; }
 status=EXPKEYSIG
 check_stretch_pve_archive 10 x86_64
 check_stretch_pve_archive 9 aarch64
-test ! -e "$dir/requests"
+test ! -e "$request_log"
 if check_stretch_pve_archive 9 x86_64 >"$dir/result"; then exit 1; fi
+test "$(wc -l <"$request_log")" -eq 2
 grep -q EXPKEYSIG "$dir/result"
 status=BADSIG
 if check_stretch_pve_archive 9 x86_64; then exit 1; fi
 status=GOODSIG
 check_stretch_pve_archive 9 x86_64
-curl() { return 22; }
+curl_status=22
 if check_stretch_pve_archive 9 x86_64; then exit 1; fi
