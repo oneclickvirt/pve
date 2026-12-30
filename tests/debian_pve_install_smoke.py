@@ -301,7 +301,7 @@ def execute(debian_version, major):
         )
         qemu_output = qemu_log.open("wb")
         process = subprocess.Popen(
-            qemu,
+            ["sudo", "-n"] + qemu,
             stdin=subprocess.DEVNULL,
             stdout=qemu_output,
             stderr=subprocess.STDOUT,

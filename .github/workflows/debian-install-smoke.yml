@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Require hardware acceleration
-        run: test -c /dev/kvm
+        run: sudo -n test -r /dev/kvm && sudo -n test -w /dev/kvm
 
       - name: Install disposable VM tooling
         run: |
