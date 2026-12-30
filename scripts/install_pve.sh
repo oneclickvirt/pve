@@ -79,6 +79,33 @@ if [ $pct_status -eq 0 ] && [ $qm_status -eq 0 ] && [[ "${PVE_REPAIR_EXISTING:-f
     _yellow "如需修复未完成的安装，请使用 PVE_REPAIR_EXISTING=true 重新运行。"
     exit 0
 fi
+# The stretch archive has served an expired PVE 5 signing key. Check the
+# current signed metadata before the installer touches DNS or the host NIC.
+# gpgv may exit zero on EXPKEYSIG, so require a current GOODSIG as well.
+check_stretch_pve_archive() (
+    [ "$1" = 9 ] && [ "$2" = x86_64 ] || return 0
+    local dir file base=https://archive.proxmox.com/debian
+    dir=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$dir"' EXIT
+    for file in proxmox-ve-release-5.x.gpg pve/dists/stretch/InRelease; do
+        if command -v curl >/dev/null 2>&1; then
+            curl --proto '=https' -fsSL --max-time 30 "$base/$file" -o "$dir/${file##*/}" || return 1
+        else
+            wget --https-only -q -T 30 -t 1 "$base/$file" -O "$dir/${file##*/}" || return 1
+        fi
+    done
+    gpgv --status-fd 1 --keyring "$dir/proxmox-ve-release-5.x.gpg" "$dir/InRelease" >"$dir/status" || return 1
+    if grep -q '^\[GNUPG:\] EXPKEYSIG ' "$dir/status"; then
+        _red "PVE 5 archive signing key expired (EXPKEYSIG). Debian 9 的 PVE 5 归档签名密钥已过期。"
+        return 1
+    fi
+    grep -q '^\[GNUPG:\] GOODSIG ' "$dir/status"
+)
+if ! check_stretch_pve_archive "$(cut -d. -f1 /etc/debian_version 2>/dev/null)" "$(uname -m)"; then
+    _red "Cannot verify the PVE 5 archive. Use Debian 12 or 13. Do not disable APT signature checks."
+    _red "PVE 5 归档校验失败，建议使用 Debian 12 或 13。请保留 APT 签名校验。"
+    exit 1
+fi
 if [ ! -d /usr/local/bin ]; then
     mkdir -p /usr/local/bin
 fi
@@ -1360,7 +1387,53 @@ disable_pve_enterprise_sources() {
     return 0
 }
 
+# Debian 10 and 11 moved signed packages to the archive. The live
+# bullseye-security index can still return 200 while individual .debs are 404.
+archive_legacy_debian_sources() {
+    local version="$1" apt_dir="$2" file staged
+    case "$version" in 10|11) ;; *) return 0 ;; esac
+    for file in "$apt_dir/sources.list" "$apt_dir"/sources.list.d/*.list; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        staged=$(mktemp "$file.ocv.XXXXXX") || return 1
+        if ! awk -v version="$version" '
+            /^[[:space:]]*deb(-src)?[[:space:]]/ {
+                # Preserve options, comments, whitespace, custom mirrors and
+                # any suites belonging to a different Debian release.
+                line = $0
+                sub(/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?/, "", line)
+                split(line, fields, /[[:space:]]+/)
+                uri = fields[1]
+                suite = fields[2]
+                if ((version == 10 && suite ~ /^buster($|-updates$|-backports$|\/updates$)/) ||
+                    (version == 11 && suite ~ /^bullseye-(security|updates|backports)$/)) {
+                    if (uri ~ /^https?:\/\/security\.debian\.org\/?$/ && suite ~ /^(buster\/updates|bullseye-security)$/) {
+                        sub(/:\/\/security\.debian\.org\/?/, "://archive.debian.org/debian-security")
+                    } else if (uri ~ /^https?:\/\/(deb\.debian\.org|ftp\.debian\.org|security\.debian\.org|debian-archive\.trafficmanager\.net)\/debian(-security)?\/?$/) {
+                        sub(/:\/\/[^\/]+\/debian/, "://archive.debian.org/debian")
+                    }
+                }
+            }
+            { print }
+        ' "$file" > "$staged"; then
+            rm -f -- "$staged"
+            return 1
+        fi
+        if cmp -s "$file" "$staged"; then
+            rm -f -- "$staged"
+            continue
+        fi
+        if [ ! -e "$file.ocv-original" ]; then
+            cp -p -- "$file" "$file.ocv-original" || { rm -f -- "$staged"; return 1; }
+        fi
+        if ! chown --reference="$file" "$staged" || ! chmod --reference="$file" "$staged" || ! mv -f -- "$staged" "$file"; then
+            rm -f -- "$staged"
+            return 1
+        fi
+    done
+}
+
 fix_apt_issues1() {
+    archive_legacy_debian_sources "$(cut -d. -f1 /etc/debian_version)" /etc/apt || return 1
     disable_pve_enterprise_sources || return 1
     preserve_boot_kernels || return 1
     if ! apt-get update -o APT::Update::Error-Mode=any -o Acquire::Retries=3; then
