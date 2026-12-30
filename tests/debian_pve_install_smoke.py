@@ -117,11 +117,32 @@ def installer_runner(major):
         "set +e",
         "exec > >(tee /var/log/pve-host-install-smoke.log /dev/ttyS0) 2>&1",
         f"echo 'PVE_HOST_INSTALL_SMOKE_BEGIN major={major}'",
-        'PVE_MAIN_INTERFACE="$(ip -o -4 addr show scope global | awk \'{gsub(/:/, "", $2); print $2; exit}\')"',
-        'if [[ -z "$PVE_MAIN_INTERFACE" ]]; then echo "PVE_HOST_INSTALL_SMOKE=FAIL no IPv4 interface"; echo "PVE_HOST_INSTALL_EXIT=2"; sync; systemctl poweroff; exit 2; fi',
-        "export CN=false WITHOUTCDN=true noninteractive=true FORCE_INSTALL=true",
-        "export USE_PRIVATE_IP=true PVE_HOSTNAME=pveinstallsmoke PVE_INSTALL_CEPH=false",
-        "export PVE_MAIN_INTERFACE",
+        "stage_dir=/var/lib/pve-install-smoke",
+        "reboot_marker=$stage_dir/rebooted-after-first-pass",
+        "mkdir -p \"$stage_dir\"",
+        "if [[ ! -e \"$reboot_marker\" ]]; then",
+        "  PVE_MAIN_INTERFACE=\"$(ip -o -4 addr show scope global | awk '{gsub(/:/, \"\", $2); print $2; exit}')\"",
+        '  if [[ -z "$PVE_MAIN_INTERFACE" ]]; then echo "PVE_HOST_INSTALL_SMOKE=FAIL no IPv4 interface"; echo "PVE_HOST_INSTALL_EXIT=2"; sync; systemctl poweroff; exit 2; fi',
+        "  export CN=false WITHOUTCDN=true noninteractive=true FORCE_INSTALL=true",
+        "  export USE_PRIVATE_IP=true PVE_HOSTNAME=pveinstallsmoke PVE_INSTALL_CEPH=false",
+        "  export PVE_MAIN_INTERFACE",
+        "  bash /tmp/install_pve.sh",
+        "  result=$?",
+        '  if [[ "$result" -ne 0 || ! -f /usr/local/bin/reboot_pve.txt ]]; then',
+        '    if [[ "$result" -eq 0 ]]; then result=6; fi',
+        '    echo "PVE_HOST_INSTALL_SMOKE=FAIL first installer pass exit=$result"',
+        '    echo "PVE_HOST_INSTALL_EXIT=$result"',
+        "    sync",
+        "    systemctl poweroff",
+        '    exit "$result"',
+        "  fi",
+        "  touch \"$reboot_marker\"",
+        "  echo 'PVE_HOST_INSTALL_SMOKE_REBOOTING_AFTER_FIRST_PASS=true'",
+        "  sync",
+        "  systemctl reboot",
+        "  sleep infinity",
+        "fi",
+        "echo 'PVE_HOST_INSTALL_SMOKE_SECOND_PASS=true'",
         "bash /tmp/install_pve.sh",
         "result=$?",
         'if [[ "$result" -eq 0 ]]; then',
@@ -281,7 +302,6 @@ def execute(debian_version, major):
             f"file:{serial_log}",
             "-monitor",
             "none",
-            "-no-reboot",
             "-drive",
             f"file={disk},if=virtio,format=qcow2",
             "-drive",
@@ -321,10 +341,32 @@ def execute(debian_version, major):
                     "pve-test@127.0.0.1:/tmp/run-install-smoke.sh",
                 ]
             )
+            service = folder / "pve-install-smoke.service"
+            service.write_text(
+                "[Unit]\n"
+                "Description=Temporary OneClickVirt PVE installer integration test\n"
+                "After=network-online.target\n"
+                "Wants=network-online.target\n\n"
+                "[Service]\n"
+                "Type=oneshot\n"
+                "ExecStart=/bin/bash /tmp/run-install-smoke.sh\n"
+                "TimeoutStartSec=100min\n\n"
+                "[Install]\n"
+                "WantedBy=multi-user.target\n"
+            )
+            run(
+                scp
+                + [
+                    str(service),
+                    "pve-test@127.0.0.1:/tmp/pve-install-smoke.service",
+                ]
+            )
             run(
                 ssh
                 + [
-                    "sudo nohup bash /tmp/run-install-smoke.sh >/dev/null 2>&1 </dev/null &"
+                    "sudo install -m 0644 /tmp/pve-install-smoke.service /etc/systemd/system/pve-install-smoke.service && "
+                    "sudo systemctl daemon-reload && sudo systemctl enable pve-install-smoke.service && "
+                    "sudo systemctl start --no-block pve-install-smoke.service"
                 ]
             )
 
