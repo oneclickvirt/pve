@@ -34,6 +34,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - debian: '10'
+            codename: buster
+            pve: '6'
           - debian: '11'
             codename: bullseye
             pve: '7'

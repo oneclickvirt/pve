@@ -16,10 +16,20 @@ import uuid
 
 
 RELEASES = {
+    "10": ("buster", "6"),
     "11": ("bullseye", "7"),
     "12": ("bookworm", "8"),
     "13": ("trixie", "9"),
 }
+
+
+def validate_release_pair(debian_version, major):
+    suite, expected_major = RELEASES[debian_version]
+    if major != expected_major:
+        raise ValueError(
+            f"Debian {debian_version} ({suite}) is paired with PVE {expected_major}, not PVE {major}"
+        )
+    return suite
 
 
 def run(command, *, timeout=600, check=True, **kwargs):
@@ -410,8 +420,12 @@ def execute(debian_version, major):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("debian", choices=sorted(RELEASES))
-    parser.add_argument("pve", choices=["7", "8", "9"])
+    parser.add_argument("pve", choices=["6", "7", "8", "9"])
     args = parser.parse_args()
+    try:
+        validate_release_pair(args.debian, args.pve)
+    except ValueError as error:
+        parser.error(str(error))
     execute(args.debian, args.pve)
 
 
