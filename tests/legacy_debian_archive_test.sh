@@ -24,6 +24,21 @@ else
     }
 fi
 mkdir "$dir/sources.list.d"
+# These are the six entries shipped in debian-10-genericcloud-amd64.
+# Modern awk would otherwise hide an accidental reintroduction of character
+# classes that the image's mawk 1.3.3 cannot parse correctly.
+if declare -f archive_legacy_debian_sources | grep -Fq '[:space:]'; then
+    echo 'Buster mawk needs explicit horizontal whitespace' >&2
+    exit 1
+fi
+cloud=$dir/sources.list.d/cloud.list
+for suite in buster buster/updates buster-updates; do
+    repo=deb.debian.org/debian
+    if [[ $suite == buster/updates ]]; then repo=security.debian.org/debian-security; fi
+    printf 'deb http://%s %s main\ndeb-src http://%s %s main\n' "$repo" "$suite" "$repo" "$suite"
+done >"$cloud"
+printf '\tdeb\t[arch=amd64]\thttp://deb.debian.org/debian\tbuster\tmain\n' >>"$cloud"
+sed -e 's|deb.debian.org/|archive.debian.org/|g' -e 's|security.debian.org/|archive.debian.org/|g' "$cloud" >"$dir/expected"
 cat >"$dir/sources.list" <<'LIST'
 deb http://deb.debian.org/debian buster main contrib
 deb [arch=amd64 signed-by=/key.gpg] https://security.debian.org/ buster/updates main
@@ -42,6 +57,9 @@ archive_legacy_debian_sources 13 "$dir"
 cmp "$dir/original" "$dir/sources.list"
 test ! -e "$dir/sources.list.ocv-original"
 archive_legacy_debian_sources 10 "$dir"
+cmp "$dir/expected" "$cloud"
+archive_legacy_debian_sources 10 "$dir"
+cmp "$dir/expected" "$cloud"
 grep -Fxq 'deb http://archive.debian.org/debian buster main contrib' "$dir/sources.list"
 grep -Fxq 'deb [arch=amd64 signed-by=/key.gpg] https://archive.debian.org/debian-security buster/updates main' "$dir/sources.list"
 grep -Fxq 'deb https://deb.debian.org/debian-security bullseye-security main' "$dir/sources.list"

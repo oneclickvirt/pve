@@ -152,19 +152,26 @@ if [ -f "/etc/apt/sources.list" ]; then
         cp /etc/apt/sources.list /etc/apt/sources.list.bak
     fi
 fi
-# 删除无效别名网卡
-if [ -d "/run/network/interfaces.d/" ]; then
-    directory="/run/network/interfaces.d/"
-    file=$(ls -1 $directory | grep -v "cloud-init" | head -n 1)
-    if [ -n "$file" ]; then
-        awk_condition='/^[0-9]+:/ {interface=$2; gsub(/:/, "", interface)} /^[[:space:]]+altname/ {next} /^[[:space:]]+link/ {if (interface == file) exit 0} END {exit 1}'
-        if ip addr show | awk -v file="$file" "$awk_condition"; then
-            :
-        else
-            rm "$directory$file"
+# Only remove a stale runtime alias after a successful interface inventory.
+# Buster mawk lacks POSIX character classes and always runs END after exit.
+clean_stale_runtime_alias() {
+    local directory="$1" path file link_list
+    [ -d "$directory" ] || return 0
+    link_list=$(ip -o link show) || return 0
+    for path in "$directory"/*; do
+        [ -f "$path" ] && [ ! -L "$path" ] || continue
+        file="${path##*/}"
+        [[ $file != *cloud-init* ]] || continue
+        if awk -v file="$file" '
+            /^[0-9]+:/ { name = $2; sub(/[@:].*$/, "", name); if (name == file) found = 1; seen = 1 }
+            END { exit !(seen && !found) }
+        ' <<<"$link_list"; then
+            rm -- "$path"
         fi
-    fi
-fi
+        break
+    done
+}
+clean_stale_runtime_alias /run/network/interfaces.d
 
 ########## 定义部分需要使用的函数
 
@@ -1395,13 +1402,15 @@ archive_legacy_debian_sources() {
     for file in "$apt_dir/sources.list" "$apt_dir"/sources.list.d/*.list; do
         [ -f "$file" ] && [ ! -L "$file" ] || continue
         staged=$(mktemp "$file.ocv.XXXXXX") || return 1
+        # Buster ships mawk 1.3.3, which does not implement POSIX character
+        # classes. Use horizontal whitespace for APT field separators.
         if ! awk -v version="$version" '
-            /^[[:space:]]*deb(-src)?[[:space:]]/ {
+            /^[ \t]*deb(-src)?[ \t]/ {
                 # Preserve options, comments, whitespace, custom mirrors and
                 # any suites belonging to a different Debian release.
                 line = $0
-                sub(/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?/, "", line)
-                split(line, fields, /[[:space:]]+/)
+                sub(/^[ \t]*deb(-src)?[ \t]+(\[[^]]*\][ \t]+)?/, "", line)
+                split(line, fields, /[ \t]+/)
                 uri = fields[1]
                 suite = fields[2]
                 if ((version == 10 && suite ~ /^buster($|-updates$|-backports$|\/updates$)/) ||
@@ -1950,7 +1959,7 @@ ensure_selected_interface_ipv4_config() {
             if (!saw_netmask) print "    netmask " netmask
             in_target = 0
         }
-        /^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+/ {
+        /^[ \t]*(auto|allow-hotplug|iface)[ \t]+/ {
             finish_target()
         }
         {
@@ -3471,7 +3480,14 @@ initialize_pve_runtime() {
         return 1
     fi
 
-    if ! systemctl enable --now pvedaemon pveproxy pvestatd pvescheduler >/dev/null 2>&1; then
+    local services=(pvedaemon pveproxy pvestatd)
+    # PVE 5/6 scheduled backups via cron. Keep the scheduler mandatory on
+    # modern installations so a missing service still fails the health check.
+    case "$(pveversion)" in
+        pve-manager/[56].*) ;;
+        *) services+=(pvescheduler) ;;
+    esac
+    if ! systemctl enable --now "${services[@]}" >/dev/null 2>&1; then
         _red "Unable to start required PVE services"
         _red "无法启动必需的 PVE 服务"
         return 1

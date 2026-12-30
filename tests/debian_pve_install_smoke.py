@@ -121,57 +121,6 @@ def ssh_args(client_key, known_hosts, port):
     ]
 
 
-def installer_runner(major):
-    lines = [
-        "#!/usr/bin/env bash",
-        "set +e",
-        "exec > >(tee /var/log/pve-host-install-smoke.log /dev/ttyS0) 2>&1",
-        f"echo 'PVE_HOST_INSTALL_SMOKE_BEGIN major={major}'",
-        "stage_dir=/var/lib/pve-install-smoke",
-        "reboot_marker=$stage_dir/rebooted-after-first-pass",
-        "mkdir -p \"$stage_dir\"",
-        "if [[ ! -e \"$reboot_marker\" ]]; then",
-        "  PVE_MAIN_INTERFACE=\"$(ip -o -4 addr show scope global | awk '{gsub(/:/, \"\", $2); print $2; exit}')\"",
-        '  if [[ -z "$PVE_MAIN_INTERFACE" ]]; then echo "PVE_HOST_INSTALL_SMOKE=FAIL no IPv4 interface"; echo "PVE_HOST_INSTALL_EXIT=2"; sync; systemctl poweroff; exit 2; fi',
-        "  export CN=false WITHOUTCDN=true noninteractive=true FORCE_INSTALL=true",
-        "  export USE_PRIVATE_IP=true PVE_HOSTNAME=pveinstallsmoke PVE_INSTALL_CEPH=false",
-        "  export PVE_MAIN_INTERFACE",
-        "  bash /tmp/install_pve.sh",
-        "  result=$?",
-        '  if [[ "$result" -ne 0 || ! -f /usr/local/bin/reboot_pve.txt ]]; then',
-        '    if [[ "$result" -eq 0 ]]; then result=6; fi',
-        '    echo "PVE_HOST_INSTALL_SMOKE=FAIL first installer pass exit=$result"',
-        '    echo "PVE_HOST_INSTALL_EXIT=$result"',
-        "    sync",
-        "    systemctl poweroff",
-        '    exit "$result"',
-        "  fi",
-        "  touch \"$reboot_marker\"",
-        "  echo 'PVE_HOST_INSTALL_SMOKE_REBOOTING_AFTER_FIRST_PASS=true'",
-        "  sync",
-        "  systemctl reboot",
-        "  sleep infinity",
-        "fi",
-        "echo 'PVE_HOST_INSTALL_SMOKE_SECOND_PASS=true'",
-        "bash /tmp/install_pve.sh",
-        "result=$?",
-        'if [[ "$result" -eq 0 ]]; then',
-        '  version_output="$(pveversion 2>&1)"',
-        '  printf \'%s\\n\' "$version_output"',
-        f'  if [[ "$version_output" != pve-manager/{major}.* ]]; then echo "PVE_HOST_INSTALL_SMOKE=FAIL unexpected PVE major"; result=3; fi',
-        '  for service in pve-cluster pvedaemon pveproxy pvestatd pvescheduler; do systemctl is-active --quiet "$service" || { echo "PVE_HOST_INSTALL_SMOKE=FAIL service $service"; result=4; break; }; done',
-        '  if [[ "$result" -eq 0 ]] && ! curl -kfsS --connect-timeout 3 --max-time 10 https://127.0.0.1:8006/api2/json/version; then echo "PVE_HOST_INSTALL_SMOKE=FAIL local API not ready"; result=5; fi',
-        "fi",
-        f'if [[ "$result" -eq 0 ]]; then echo "PVE_HOST_INSTALL_SMOKE=PASS major={major}"; else echo "PVE_HOST_INSTALL_SMOKE=FAIL exit=$result"; fi',
-        'echo "PVE_HOST_INSTALL_EXIT=$result"',
-        "sync",
-        "sleep 5",
-        "systemctl poweroff",
-        'exit "$result"',
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def wait_for_cloud_init(ssh, process, serial_log, qemu_log):
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
@@ -203,11 +152,7 @@ def wait_for_cloud_init(ssh, process, serial_log, qemu_log):
 
 
 def execute(debian_version, major):
-    suite, expected_major = RELEASES[debian_version]
-    if major != expected_major:
-        raise ValueError(
-            f"Debian {debian_version} is tested with PVE {expected_major}, not PVE {major}"
-        )
+    suite = validate_release_pair(debian_version, major)
     for executable in ("qemu-img", "qemu-system-x86_64", "cloud-localds", "ssh", "scp"):
         if shutil.which(executable) is None:
             raise RuntimeError(f"Missing test dependency: {executable}")
@@ -340,52 +285,45 @@ def execute(debian_version, major):
             wait_for_cloud_init(ssh, process, serial_log, qemu_log)
             print("Debian cloud-init completed with verified ephemeral SSH host key")
             installer = Path("scripts/install_pve.sh").resolve()
-            guest_runner = folder / "run-install-smoke.sh"
-            guest_runner.write_text(installer_runner(major))
-            guest_runner.chmod(0o755)
-            run(scp + [str(installer), "pve-test@127.0.0.1:/tmp/install_pve.sh"])
-            run(
-                scp
-                + [
-                    str(guest_runner),
-                    "pve-test@127.0.0.1:/tmp/run-install-smoke.sh",
-                ]
-            )
+            guest_runner = Path(__file__).with_name("debian_pve_install_guest.sh").resolve()
             service = folder / "pve-install-smoke.service"
             service.write_text(
                 "[Unit]\n"
                 "Description=Temporary OneClickVirt PVE installer integration test\n"
-                "After=network-online.target\n"
+                "After=network-online.target ifupdown2-install.service\n"
                 "Wants=network-online.target\n\n"
                 "[Service]\n"
-                "Type=oneshot\n"
-                "ExecStart=/bin/bash /tmp/run-install-smoke.sh\n"
-                "TimeoutStartSec=100min\n\n"
+                "Type=simple\n"
+                f"ExecStart=/bin/bash /var/lib/pve-install-smoke/debian_pve_install_guest.sh {major}\n\n"
                 "[Install]\n"
                 "WantedBy=multi-user.target\n"
             )
-            run(
-                scp
-                + [
-                    str(service),
-                    "pve-test@127.0.0.1:/tmp/pve-install-smoke.service",
-                ]
-            )
+            # /tmp may be cleared on reboot (tmpfs on Debian 13). Install
+            # root-owned copies before starting the multi-boot service.
+            run(scp + [str(installer), str(guest_runner), str(service), "pve-test@127.0.0.1:"])
             run(
                 ssh
                 + [
-                    "sudo install -m 0644 /tmp/pve-install-smoke.service /etc/systemd/system/pve-install-smoke.service && "
+                    "sudo install -d -m 0700 /var/lib/pve-install-smoke && "
+                    "sudo install -m 0600 install_pve.sh debian_pve_install_guest.sh /var/lib/pve-install-smoke/ && "
+                    "sudo touch /var/lib/pve-install-smoke/disposable-guest && "
+                    "sudo install -m 0644 pve-install-smoke.service /etc/systemd/system/pve-install-smoke.service && "
                     "sudo systemctl daemon-reload && sudo systemctl enable pve-install-smoke.service && "
                     "sudo systemctl start --no-block pve-install-smoke.service"
                 ]
             )
 
             deadline = time.monotonic() + 5400
+            next_report = 0
             while process.poll() is None and time.monotonic() < deadline:
-                if "PVE_HOST_INSTALL_EXIT=" in tail(serial_log):
+                recent = tail(serial_log, 64000)
+                if "PVE_HOST_INSTALL_EXIT=" in recent:
                     break
-                time.sleep(10)
-            log = tail(serial_log)
+                if time.monotonic() >= next_report:
+                    print("Installer progress:\n" + recent[-1500:], flush=True)
+                    next_report = time.monotonic() + 90
+                time.sleep(5)
+            log = tail(serial_log, 64000)
             if process.poll() is None:
                 if "PVE_HOST_INSTALL_EXIT=" not in log:
                     raise TimeoutError(
@@ -397,10 +335,11 @@ def execute(debian_version, major):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=10)
-            log = tail(serial_log)
-            print(log, flush=True)
+            log = tail(serial_log, 64000)
+            print(log[-12000:], flush=True)
             if (
                 f"PVE_HOST_INSTALL_SMOKE=PASS major={major}" not in log
+                or "PVE_HOST_INSTALL_READY kernel=" not in log
                 or "PVE_HOST_INSTALL_EXIT=0" not in log
             ):
                 raise RuntimeError(

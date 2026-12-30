@@ -6,11 +6,13 @@ on:
     paths:
       - 'scripts/install_pve.sh'
       - 'tests/debian_pve_install_smoke.py'
+      - 'tests/debian_pve_install_guest.sh'
       - '.github/workflows/debian-install-smoke.yml'
   pull_request:
     paths:
       - 'scripts/install_pve.sh'
       - 'tests/debian_pve_install_smoke.py'
+      - 'tests/debian_pve_install_guest.sh'
       - '.github/workflows/debian-install-smoke.yml'
   workflow_dispatch:
   schedule:

@@ -292,3 +292,17 @@ if [[ ! -e "$marker" ]]; then
 fi
 
 printf 'PVE installer network/install-mode tests passed\n'
+
+eval "$(extract_function clean_stale_runtime_alias)"
+aliases="$tmp_dir/aliases"
+mkdir "$aliases"
+touch "$aliases/eth0" "$aliases/50-cloud-init"
+ip() { printf '%s\n' '9: eth0@if3: <UP>'; }
+clean_stale_runtime_alias "$aliases"
+[[ -e "$aliases/eth0" ]]
+ip() { return 1; }
+clean_stale_runtime_alias "$aliases"
+[[ -e "$aliases/eth0" ]]
+ip() { printf '%s\n' '1: lo: <UP>' '5: ens0: <UP>'; }
+clean_stale_runtime_alias "$aliases"
+[[ ! -e "$aliases/eth0" && -e "$aliases/50-cloud-init" ]]
