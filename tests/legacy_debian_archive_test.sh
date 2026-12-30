@@ -4,6 +4,25 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 eval "$(sed -n '/^archive_legacy_debian_sources() {/,/^}/p' "$root/scripts/install_pve.sh")"
+if stat -c '%a' /dev/null >/dev/null 2>&1; then
+    file_mode() { stat -c '%a' "$1"; }
+else
+    file_mode() { stat -f '%Lp' "$1"; }
+    chown() {
+        if [[ "${1:-}" == --reference=* ]]; then
+            # Both source and staged file are created by this test user.
+            return 0
+        fi
+        command chown "$@"
+    }
+    chmod() {
+        if [[ "${1:-}" == --reference=* ]]; then
+            command chmod "$(file_mode "${1#--reference=}")" "$2"
+        else
+            command chmod "$@"
+        fi
+    }
+fi
 mkdir "$dir/sources.list.d"
 cat >"$dir/sources.list" <<'LIST'
 deb http://deb.debian.org/debian buster main contrib
@@ -35,7 +54,7 @@ cp "$dir/sources.list" "$dir/after"
 archive_legacy_debian_sources 11 "$dir"
 cmp "$dir/after" "$dir/sources.list"
 cmp "$dir/original" "$dir/sources.list.ocv-original"
-test "$(stat -c%a "$dir/sources.list")" = 640
+test "$(file_mode "$dir/sources.list")" = 640
 
 # A cryptographically valid historical signature can still be expired. A
 # zero exit status alone must never allow the preflight to pass.

@@ -1,0 +1,61 @@
+name: Debian PVE host installation smoke tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/install_pve.sh'
+      - 'tests/debian_pve_install_smoke.py'
+      - '.github/workflows/debian-install-smoke.yml'
+  pull_request:
+    paths:
+      - 'scripts/install_pve.sh'
+      - 'tests/debian_pve_install_smoke.py'
+      - '.github/workflows/debian-install-smoke.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '35 6 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: debian-pve-host-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install-supported-pve-on-debian:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - debian: '11'
+            codename: bullseye
+            pve: '7'
+          - debian: '12'
+            codename: bookworm
+            pve: '8'
+          - debian: '13'
+            codename: trixie
+            pve: '9'
+    steps:
+      - name: Check out the installer source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require hardware acceleration
+        run: test -c /dev/kvm
+
+      - name: Install disposable VM tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cloud-image-utils qemu-system-x86 qemu-utils openssh-client
+
+      - name: Install PVE ${{ matrix.pve }} on Debian ${{ matrix.debian }} (${{ matrix.codename }})
+        run: python3 tests/debian_pve_install_smoke.py '${{ matrix.debian }}' '${{ matrix.pve }}'

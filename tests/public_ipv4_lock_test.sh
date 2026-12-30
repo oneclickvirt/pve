@@ -7,7 +7,10 @@ cleanup() {
     rm -rf "$test_dir"
 }
 trap cleanup EXIT
-command -v flock >/dev/null
+if ! command -v flock >/dev/null; then
+    printf 'SKIP: public IPv4 lock test requires Linux util-linux flock\n'
+    exit 0
+fi
 cat >"$test_dir/helper.py" <<'PY'
 print('198.51.100.218\n27\n198.51.100.193\n198.51.100.194')
 PY
