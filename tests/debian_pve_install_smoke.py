@@ -141,12 +141,16 @@ def installer_runner(major):
     return "\n".join(lines) + "\n"
 
 
-def wait_for_cloud_init(ssh, process, serial_log):
+def wait_for_cloud_init(ssh, process, serial_log, qemu_log):
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(
-                "Debian VM stopped before SSH became ready\n" + tail(serial_log)
+                f"Debian VM stopped before SSH became ready (QEMU exit={process.returncode})"
+                + "\nQEMU output:\n"
+                + tail(qemu_log)
+                + "\nGuest serial:\n"
+                + tail(serial_log)
             )
         result = run(
             ssh + ["true"],
@@ -160,7 +164,10 @@ def wait_for_cloud_init(ssh, process, serial_log):
             return
         time.sleep(5)
     raise TimeoutError(
-        "Debian cloud guest did not become ready within 30 minutes\n" + tail(serial_log)
+        "Debian cloud guest did not become ready within 30 minutes\nQEMU output:\n"
+        + tail(qemu_log)
+        + "\nGuest serial:\n"
+        + tail(serial_log)
     )
 
 
@@ -235,6 +242,7 @@ def execute(debian_version, major):
             ]
         )
         serial_log = folder / "serial.log"
+        qemu_log = folder / "qemu.log"
         ssh = (
             ["ssh"]
             + ssh_args(client_key, known_hosts, port)
@@ -291,14 +299,15 @@ def execute(debian_version, major):
             f"Starting Debian {debian_version} ({suite}) guest for supported PVE {major} installation",
             flush=True,
         )
+        qemu_output = qemu_log.open("wb")
         process = subprocess.Popen(
             qemu,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=qemu_output,
+            stderr=subprocess.STDOUT,
         )
         try:
-            wait_for_cloud_init(ssh, process, serial_log)
+            wait_for_cloud_init(ssh, process, serial_log, qemu_log)
             print("Debian cloud-init completed with verified ephemeral SSH host key")
             installer = Path("scripts/install_pve.sh").resolve()
             guest_runner = folder / "run-install-smoke.sh"
@@ -353,6 +362,7 @@ def execute(debian_version, major):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=10)
+            qemu_output.close()
 
 
 def main():
