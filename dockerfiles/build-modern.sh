@@ -62,7 +62,7 @@ docker save "$image" -o "$work/image.tar"
 
 # Use the independently maintained test guest, and verify GitHub's asset digest.
 python3 - "$work/guest.qcow2" "$architecture" "$ROOT_DIR/dockerfiles" <<'PY'
-import hashlib,json,sys,subprocess,os
+import hashlib,json,sys,subprocess,os,urllib.request
 from pathlib import Path
 if sys.argv[2]=='arm64':
     base='https://cloud.debian.org/images/cloud/bookworm/latest/'

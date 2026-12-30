@@ -1,6 +1,7 @@
 """Keep PVE runtime-guest metadata requests inside GitHub's authenticated quota."""
-from pathlib import Path
+import ast
 import io
+from pathlib import Path
 import sys
 import urllib.error
 import unittest
@@ -12,6 +13,24 @@ from release_assets import Publisher
 
 
 class ReleaseApiAuthTests(unittest.TestCase):
+    def test_inline_runtime_guest_download_imports_urllib(self):
+        build_script = Path(__file__).resolve().parents[1] / 'dockerfiles' / 'build-modern.sh'
+        source = build_script.read_text()
+        inline = source.split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        tree = ast.parse(inline)
+        imported_roots = {
+            alias.asname or alias.name.split('.')[0]
+            for node in ast.walk(tree) if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        references_urllib = any(
+            isinstance(node, ast.Name) and node.id == 'urllib'
+            for node in ast.walk(tree)
+        )
+
+        self.assertTrue(references_urllib)
+        self.assertIn('urllib', imported_roots)
+
     def test_release_metadata_request_uses_bearer_credential(self):
         class Response:
             def __enter__(self):
