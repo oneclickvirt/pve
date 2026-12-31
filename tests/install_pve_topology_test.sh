@@ -59,3 +59,37 @@ remove_duplicate_lines "$PVE_NETWORK_INTERFACES_FILE"
 [[ "$(grep -Fc '    bridge_stp off' "$PVE_NETWORK_INTERFACES_FILE")" == 2 ]]
 [[ "$(grep -Fc '    bridge_fd 2' "$PVE_NETWORK_INTERFACES_FILE")" == 2 ]]
 echo 'PVE installer retains sourced topology, unrelated IPv6 and repeated bridge options'
+
+# Debian 10 genericcloud uses directory includes for persistent and udev
+# fragments. The bundled ifupdown2 understands only individual source lines.
+cd "$test_dir"
+mkdir -p persistent runtime
+cat >interfaces <<'EOF'
+source-directory persistent
+source-directory runtime # generated DHCP
+auto vmbr0
+iface vmbr0 inet static
+    address 10.0.2.15/24
+    gateway 10.0.2.2
+    bridge_ports enp0s2
+EOF
+printf 'auto lo\niface lo inet loopback\n' >persistent/00-loopback
+printf 'auto enp0s3\niface enp0s3 inet dhcp\n' >persistent/extra-nic
+printf 'allow-hotplug enp0s2\niface enp0s2 inet dhcp\n' >runtime/enp0s2
+printf 'iface ignoreme inet dhcp\n' >persistent/backup.bak
+cp interfaces original
+version=bookworm pve_installer_network_topology clean-uplink unused
+cmp interfaces original
+version=buster pve_installer_network_topology clean-uplink enp0s2
+grep -Fxq 'iface enp0s2 inet manual' interfaces
+grep -Fxq '    gateway 10.0.2.2' interfaces
+[[ $(grep -c '^source ' interfaces) == 3 ]]
+if grep -E '^source-directory|^source .*([*]|backup)' interfaces; then exit 1; fi
+pve_installer_network_topology has-interface enp0s3
+pve_installer_network_topology has-interface lo
+if pve_installer_network_topology has-interface ignoreme; then exit 1; fi
+[[ ! -s runtime/enp0s2 ]]
+cp interfaces original
+version=buster pve_installer_network_topology clean-uplink enp0s2
+cmp interfaces original
+echo 'Buster cloud source-directory migration preserves active fragments and skips backups'

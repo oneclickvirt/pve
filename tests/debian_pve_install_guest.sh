@@ -98,6 +98,9 @@ case "$stage" in
         until ready; do
             if ((SECONDS >= deadline)); then
                 systemctl status --no-pager "${services[@]}" || true
+                systemctl status --no-pager networking ifupdown2-pre || true
+                cat /etc/network/interfaces
+                ip -br addr
                 ip -4 route
                 exit 4
             fi

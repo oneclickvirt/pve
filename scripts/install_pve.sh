@@ -637,14 +637,28 @@ rebuild_cloud_init() {
 
 # Inspect only active source references; never delete or flatten source files.
 pve_installer_network_topology() {
-    python3 - "${PVE_NETWORK_INTERFACES_FILE:-/etc/network/interfaces}" "$1" "${2:-}" <<'PYCODE'
+    python3 - "${PVE_NETWORK_INTERFACES_FILE:-/etc/network/interfaces}" "$1" "${2:-}" "${version:-}" <<'PYCODE'
 import glob
 import pathlib
 import re
 import shlex
 import sys
-root, mode, selected = sys.argv[1:]
+root, mode, selected, suite = sys.argv[1:]
 files, stanzas = {}, []
+def sources(path, fields):
+    for pattern in fields[1:]:
+        pattern = pathlib.Path(pattern)
+        if not pattern.is_absolute():
+            pattern = path.parent / pattern
+        for match in sorted(glob.glob(str(pattern))):
+            child = pathlib.Path(match)
+            if fields[0] == 'source-directory' and child.is_dir():
+                for entry in sorted(child.iterdir()):
+                    if entry.is_file() and re.fullmatch(r'[A-Za-z0-9_-]+', entry.name):
+                        yield entry
+            elif fields[0] == 'source' and child.is_file():
+                yield child
+
 def visit(name):
     path = pathlib.Path(name).resolve()
     if path in files:
@@ -661,18 +675,8 @@ def visit(name):
         key = fields[0]
         if key in {'source', 'source-directory'}:
             current = None
-            for pattern in fields[1:]:
-                pattern = pathlib.Path(pattern)
-                if not pattern.is_absolute():
-                    pattern = path.parent / pattern
-                for match in sorted(glob.glob(str(pattern))):
-                    child = pathlib.Path(match)
-                    if key == 'source-directory' and child.is_dir():
-                        for entry in sorted(child.iterdir()):
-                            if entry.is_file() and re.fullmatch(r'[A-Za-z0-9_-]+', entry.name):
-                                visit(entry)
-                    elif key == 'source' and child.is_file():
-                        visit(child)
+            for child in sources(path, fields):
+                visit(child)
         elif key == 'iface' and len(fields) >= 4:
             current = {'name': fields[1], 'ports': []}
             stanzas.append(current)
@@ -696,6 +700,20 @@ try:
             result, dropping = [], False
             for line in text.splitlines(keepends=True):
                 fields = line.split()
+                # Buster's PVE ifupdown2 3.0 parser rejects source-directory.
+                # Keep references to the active fragments only. A glob would
+                # also execute ignored files such as backups or dpkg-old.
+                if suite == 'buster' and fields[:1] == ['source-directory']:
+                    dropping = False
+                    includes = shlex.split(line, comments=True)
+                    if len(includes) < 2 or line.rstrip().endswith(chr(92)):
+                        raise ValueError('ambiguous source-directory')
+                    result.append('# PVE 6: ' + line.rstrip() + '\n')
+                    for entry in sources(path, includes):
+                        if not re.fullmatch(r'[/A-Za-z0-9_.+-]+', str(entry)):
+                            raise ValueError('unsafe ifupdown2 source path')
+                        result.append('source ' + str(entry) + '\n')
+                    continue
                 if fields and not line[0].isspace() and not fields[0].startswith('#'):
                     dropping = fields[0] == 'iface' and len(fields) > 1 and fields[1] == selected
                     if fields[0] in {'auto', 'allow-auto', 'allow-hotplug'} and selected in fields[1:]:
@@ -706,6 +724,12 @@ try:
                 if not dropping:
                     result.append(line)
             updated = ''.join(result)
+            if suite == 'buster' and path == pathlib.Path(root).resolve():
+                # cloud-ifupdown-helper must see the physical NIC as known.
+                # Otherwise it generates a second DHCP config at every boot.
+                if not re.fullmatch(r'[A-Za-z0-9_.:-]+', selected):
+                    raise ValueError('invalid uplink')
+                updated = updated.rstrip() + '\n\niface ' + selected + ' inet manual\n'
             if updated != text:
                 path.write_text(updated)
     else:
@@ -3361,6 +3385,11 @@ install_additional_packages() {
         ;;
     buster | bullseye | bookworm | trixie)
         install_package ifupdown2
+        if [[ $version == buster ]] && ! ifquery vmbr0 >/dev/null; then
+            _red "ifupdown2 cannot read vmbr0. Check /etc/network/interfaces before rebooting."
+            _red "ifupdown2 无法读取 vmbr0，请在重启前检查 /etc/network/interfaces"
+            return 1
+        fi
         ;;
     *)
         exit 1
@@ -3442,7 +3471,7 @@ ensure_firewall_access() {
 
 configure_firewall_and_proxy() {
     install_package ufw
-    ufw disable
+    if command -v ufw >/dev/null 2>&1; then ufw disable; fi
     echo LISTEN_IP="0.0.0.0" >/etc/default/pveproxy
     ensure_firewall_access
 }
@@ -3584,7 +3613,7 @@ install_proxmox_packages
 configure_vmbr0_bridge
 configure_pve_sources
 clean_network_interfaces || exit 1
-install_additional_packages
+install_additional_packages || exit 1
 configure_firewall_and_proxy
 if ! initialize_pve_runtime; then
     exit 1
