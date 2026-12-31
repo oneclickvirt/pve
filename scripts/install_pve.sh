@@ -3447,6 +3447,27 @@ configure_firewall_and_proxy() {
     ensure_firewall_access
 }
 
+# Cloud-init can provision only an Ed25519 host key. pvecm updatecerts also
+# reads the RSA public key for the node's known_hosts entry. Do not replace
+# an existing identity, enable legacy SSH algorithms or restart sshd.
+ensure_pve_rsa_host_key() {
+    local key=/etc/ssh/ssh_host_rsa_key derived kind blob rest
+    if [[ ! -e "$key" ]]; then
+        # A dangling link or an orphan public key needs operator review.
+        [[ ! -L "$key" && ! -e "$key.pub" && ! -L "$key.pub" ]] || return 1
+        ssh-keygen -q -t rsa -b 3072 -N '' -f "$key" </dev/null || return 1
+    fi
+    [[ -s "$key" && -f "$key" ]] || return 1
+    derived=$(ssh-keygen -y -P '' -f "$key" </dev/null) || return 1
+    [[ "$derived" == 'ssh-rsa '* ]] || return 1
+    if [[ ! -e "$key.pub" && ! -L "$key.pub" ]]; then
+        (set -C; printf '%s\n' "$derived" >"$key.pub") || return 1
+    fi
+    [[ -f "$key.pub" ]] || return 1
+    read -r kind blob rest <"$key.pub" || return 1
+    [[ "$kind" == ssh-rsa && -n "$blob" && "$derived " == "$kind $blob "* ]]
+}
+
 # /proxmox_install_mode deliberately suppresses pve-manager.postinst while the
 # core packages are installed so ifupdown2 cannot reload an incomplete bridge
 # and cut off a remote installation.  That also suppresses the postinst step
@@ -3468,6 +3489,11 @@ initialize_pve_runtime() {
         return 1
     fi
 
+    if ! ensure_pve_rsa_host_key; then
+        _red "Cannot prepare the RSA host key required by pvecm. Check /etc/ssh/ssh_host_rsa_key and its public key."
+        _red "PVE 所需的 SSH 主机密钥不可用，请检查 /etc/ssh/ssh_host_rsa_key 和对应的公钥"
+        return 1
+    fi
     if ! pvecm updatecerts --force; then
         _red "Unable to initialize the local PVE node and certificates"
         _red "无法初始化本地 PVE 节点和证书"

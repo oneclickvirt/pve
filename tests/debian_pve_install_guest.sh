@@ -4,7 +4,9 @@ set -euo pipefail
 cd /var/lib/pve-install-smoke
 [[ -f disposable-guest && -f install_pve.sh && $1 =~ ^[6789]$ ]] || exit 1
 major=$1
-exec > >(tee -a /var/log/pve-host-install-smoke.log /dev/ttyS0) 2>&1
+# A getty can hang up ttyS0 during boot and sever tee mid-install. Use a
+# dedicated QEMU serial port for the installer and its result markers.
+exec > /dev/ttyS1 2>&1
 
 finish() {
     local result=$?
@@ -77,6 +79,7 @@ case "$stage" in
         version=$(pveversion)
         echo "$version"
         [[ $version == pve-manager/"$major".* ]]
+        [[ -s /etc/ssh/ssh_host_rsa_key.pub ]]
         services=(pve-cluster pvedaemon pveproxy pvestatd)
         if ((major >= 7)); then services+=(pvescheduler); fi
         ready() {

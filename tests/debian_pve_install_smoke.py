@@ -218,6 +218,7 @@ def execute(debian_version, major):
             ]
         )
         serial_log = folder / "serial.log"
+        installer_log = folder / "installer.log"
         qemu_log = folder / "qemu.log"
         ssh = (
             ["ssh"]
@@ -255,6 +256,8 @@ def execute(debian_version, major):
             "none",
             "-serial",
             f"file:{serial_log}",
+            "-serial",
+            f"file:{installer_log}",
             "-monitor",
             "none",
             "-drive",
@@ -316,18 +319,18 @@ def execute(debian_version, major):
             deadline = time.monotonic() + 5400
             next_report = 0
             while process.poll() is None and time.monotonic() < deadline:
-                recent = tail(serial_log, 64000)
+                recent = tail(installer_log, 64000)
                 if "PVE_HOST_INSTALL_EXIT=" in recent:
                     break
                 if time.monotonic() >= next_report:
-                    print("Installer progress:\n" + recent[-1500:], flush=True)
+                    print("Installer progress:\n" + recent[-1500:] + "\nGuest boot:\n" + tail(serial_log, 500), flush=True)
                     next_report = time.monotonic() + 90
                 time.sleep(5)
-            log = tail(serial_log, 64000)
+            log = tail(installer_log, 64000)
             if process.poll() is None:
                 if "PVE_HOST_INSTALL_EXIT=" not in log:
                     raise TimeoutError(
-                        f"Debian {debian_version} PVE {major} installation exceeded 90 minutes\n{log}"
+                        f"Debian {debian_version} PVE {major} installation exceeded 90 minutes\n{log}\n{tail(serial_log)}"
                     )
                 process.terminate()
                 try:
@@ -335,7 +338,7 @@ def execute(debian_version, major):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=10)
-            log = tail(serial_log, 64000)
+            log = tail(installer_log, 64000)
             print(log[-12000:], flush=True)
             if (
                 f"PVE_HOST_INSTALL_SMOKE=PASS major={major}" not in log
@@ -343,7 +346,7 @@ def execute(debian_version, major):
                 or "PVE_HOST_INSTALL_EXIT=0" not in log
             ):
                 raise RuntimeError(
-                    f"Debian {debian_version} PVE {major} host installation failed\n{log}"
+                    f"Debian {debian_version} PVE {major} host installation failed\n{log}\n{tail(serial_log)}"
                 )
         finally:
             if process.poll() is None:

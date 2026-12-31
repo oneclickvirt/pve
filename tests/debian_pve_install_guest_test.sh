@@ -10,6 +10,7 @@ sed -e 's|^cd /var/lib/pve-install-smoke$|:|' \
     -e '/^# This disk/,/^swapon --show/d' -e 's|^exec > .*|:|' -e 's|/proc/sys/kernel/random/boot_id|boot-id|g' \
     -e 's|/usr/local/bin/reboot_pve.txt|reboot_pve.txt|' \
     -e 's|/etc/systemd/system/ifupdown2-install.service|bootstrap|' \
+    -e 's|/etc/ssh/ssh_host_rsa_key.pub|rsa.pub|' \
     "$root/tests/debian_pve_install_guest.sh" >runner
 cat >install_pve.sh <<'INSTALL'
 set -eu
@@ -17,6 +18,7 @@ set -eu
 if [[ -f reboot_pve.txt ]]; then rm reboot_pve.txt; else echo 1 >reboot_pve.txt; fi
 INSTALL
 touch disposable-guest
+echo test >rsa.pub
 systemctl() { printf '%s\n' "$*" >>commands; }
 sync() { :; }
 sleep() { :; }
