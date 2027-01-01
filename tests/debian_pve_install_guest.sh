@@ -80,6 +80,8 @@ case "$stage" in
         echo "$version"
         [[ $version == pve-manager/"$major".* ]]
         [[ -s /etc/ssh/ssh_host_rsa_key.pub ]]
+        command -v xorriso
+        command -v 7zz || command -v 7z || command -v 7za
         services=(pve-cluster pvedaemon pveproxy pvestatd)
         if ((major >= 7)); then services+=(pvescheduler); fi
         ready() {

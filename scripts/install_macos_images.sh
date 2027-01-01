@@ -285,13 +285,14 @@ fi
 touch "$DOWNLOAD_TASKS" "$DECOMPRESS_TASKS"
 rm -f "${DOWNLOAD_TASKS}.tmp" "${DECOMPRESS_TASKS}.tmp"
 
-if ! command -v 7z >/dev/null 2>&1; then
-    apt-get install p7zip-full -y
-    if ! command -v 7z >/dev/null 2>&1; then
-        _red "$(_text "错误：未找到 '7z' 命令。请安装 p7zip-full" "ERROR: '7z' command not found. Please install p7zip-full")"
-        exit 1
-    fi
-fi
+find_7zip() {
+    command -v 7zz || command -v 7z || command -v 7za
+}
+
+remove_media_task() {
+    local tasks=$1 id=$2
+    awk -F '|' -v id="$id" '$1 != id' "$tasks" >"$tasks.tmp" && mv "$tasks.tmp" "$tasks"
+}
 
 check_cdn() {
     local o_url=$1
@@ -337,7 +338,7 @@ declare -A files=(
     [1]="high-sierra.iso.7z|5.23|https://cnb.cool/oneclickvirt/template/-/lfs/81ae1e766f12f94a283ee51a2b3a0c274ce31b578acdce7eddd22c5ff8cd045e|5226471630"
     [2]="mojave.iso.7z|6.03|https://cnb.cool/oneclickvirt/template/-/lfs/4145b12588e14c933ad0d3e527b4e1f701b882d505d9dae463349f5062f7b6b1|6032600963"
     [3]="catalina.iso.7z|8.33|https://cnb.cool/oneclickvirt/template/-/lfs/660078c8a258c8bcde62c49897e5415751f5a17d30d40749a06ae81dc9b1c424|8178081717"
-    [4]="big‑sur.iso.7z|12.21|https://cnb.cool/oneclickvirt/template/-/lfs/e15404924199bcf92c6421980a74ad5fdde1dd18a83551726648bd0a1417133|13154181520"
+    [4]="big‑sur.iso.7z|12.21|https://cnb.cool/oneclickvirt/template/-/lfs/e15404924199bcf92c6421980a74ad5fdde1dd18a83551726648bd0a1417133a|13154181520"
     [5]="monterey.iso.7z|12.36|https://cnb.cool/oneclickvirt/template/-/lfs/520f9e35fb4981bc171945d398f4587f780ab2f8dbfb4bf3a9463b2401ccb148|13257099123"
     [6]="ventura.iso.7z|12.31|https://cnb.cool/oneclickvirt/template/-/lfs/5f735c627d352f0677b6594e3e5f783467a35e34512fc8c6ae31349fce0c9677|13212673700"
     [7]="sonoma.iso.7z|14.41|https://cnb.cool/oneclickvirt/template/-/lfs/b35ff92067171d72519df05a066d3494b7fdb0eac1603b0a8803c98716707e9c|14644126387"
@@ -433,14 +434,14 @@ show_downloads() {
             fi
         else
             _yellow "PID $pid: $(_text "未运行 ▶ 从任务列表移除" "not running ▶ removing from task list")"
-            grep -v "^$pid|" "$DOWNLOAD_TASKS" >"$DOWNLOAD_TASKS.tmp" && mv "$DOWNLOAD_TASKS.tmp" "$DOWNLOAD_TASKS"
+            remove_media_task "$DOWNLOAD_TASKS" "$pid"
         fi
     done <"$DOWNLOAD_TASKS"
 }
 
 delete_download() {
     reading "$(_text "输入要删除的下载 PID" "Enter download PID to delete"): " pid "${MACOS_DOWNLOAD_PID:-${MACOS_TASK_PID:-}}"
-    if [ -z "$pid" ]; then
+    if ! [[ "$pid" =~ ^[1-9][0-9]+$ ]]; then
         _red "$(_text "未指定下载 PID" "Download PID is required")"
         return_action_error; return $?
     fi
@@ -453,12 +454,38 @@ delete_download() {
     file=${file%%|*}
     kill "$pid" 2>/dev/null || true
     rm -f "$DOWNLOAD_DIR/$file" "$DOWNLOAD_DIR/$file.log"
-    grep -v "^$pid|" "$DOWNLOAD_TASKS" >"$DOWNLOAD_TASKS.tmp" && mv "$DOWNLOAD_TASKS.tmp" "$DOWNLOAD_TASKS"
+    remove_media_task "$DOWNLOAD_TASKS" "$pid"
     _green "$(_text "已删除下载任务: $file，路径=$DOWNLOAD_DIR/$file" "Deleted download task for $file, path=$DOWNLOAD_DIR/$file")"
 }
 
+media_iso_name() {
+    local name=${1%.7z}
+    printf '%s.iso\n' "${name%.iso}"
+}
+
+extract_media_worker() {
+    local sevenzip=$1 archive=$2 target=$3 work child
+    local -a images
+    work=$(mktemp -d "${archive%/*}/.macos-extract.XXXXXXXX") || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    trap 'kill "$child" 2>/dev/null || true; wait "$child" || true; exit 143' TERM
+    "$sevenzip" e -y -aou -ssc- '-ir!*.iso' "-o$work" -- "$archive" &
+    child=$!
+    wait "$child" || exit 1
+    trap - TERM
+    shopt -s nullglob nocaseglob
+    images=("$work"/*.iso)
+    [[ ${#images[@]} == 1 && -f "${images[0]}" && ! -L "${images[0]}" && -s "${images[0]}" ]] || exit 1
+    [[ ! -e "$target" && ! -L "$target" ]] || exit 1
+    ln -n "${images[0]}" "$target" || exit 1
+    [[ "${images[0]}" -ef "$target" ]] || exit 1
+    printf '%s\n' "$$" >"$archive.extract.ok"
+    exit 0
+}
+
 extract_7z() {
-    mapfile -t archives < <(ls "$DOWNLOAD_DIR"/*.7z 2>/dev/null)
+    local -a archives=("$DOWNLOAD_DIR"/*.7z)
+    [[ -f "${archives[0]:-}" ]] || archives=()
     if [[ ${#archives[@]} -eq 0 ]]; then
         _yellow "$(_text "目录中无 .7z 文件" "No .7z archives found in $DOWNLOAD_DIR")"
         return_action_error; return $?
@@ -473,14 +500,30 @@ extract_7z() {
         _red "$(_text "无效选择" "Invalid selection")"
         return_action_error; return $?
     fi
+    local sevenzip archive expected_iso
+    if ! sevenzip=$(find_7zip); then
+        apt-get install -y --no-install-recommends --no-remove 7zip ||
+            apt-get install -y --no-install-recommends --no-remove p7zip-full || true
+        sevenzip=$(find_7zip) || { _red "7-Zip unavailable"; return 1; }
+    fi
     archive="${archives[$((idx - 1))]}"
-    nohup 7z x "$archive" -o"$DOWNLOAD_DIR" >"$DOWNLOAD_DIR/$(basename "$archive").extract.log" 2>&1 &
+    [[ -f "$archive" && ! -L "$archive" && "$archive" != *"|"* && "$archive" != *$'\n'* ]] || return 1
+    expected_iso=$(media_iso_name "$(basename "$archive")")
+    if [[ -e "$DOWNLOAD_DIR/$expected_iso" || -L "$DOWNLOAD_DIR/$expected_iso" ]]; then
+        _red "$(_text "目标文件已存在" "Target already exists"): $expected_iso"
+        return_action_error; return $?
+    fi
+    # Keep partial extractions out of PVE's ISO list. A successful 7-Zip
+    # exit and a single regular ISO are required before publishing.
+    nohup bash -c "$(declare -f extract_media_worker); extract_media_worker \"\$@\"" ocv-extract \
+        "$sevenzip" "$archive" "$DOWNLOAD_DIR/$expected_iso" >"$archive.extract.log" 2>&1 </dev/null &
     pid=$!
     echo "$pid|$(basename "$archive")" >>"$DECOMPRESS_TASKS"
     _green "$(_text "开始解压: PID=$pid, 归档路径=$DOWNLOAD_DIR/$(basename "$archive")" "Extraction started: PID=$pid, path=$DOWNLOAD_DIR/$(basename "$archive")")"
 }
 
 show_extracts() {
+    local pid archive expected_iso
     if [[ ! -s "$DECOMPRESS_TASKS" ]]; then
         _yellow "$(_text "没有解压任务" "No extraction tasks")"
         return
@@ -489,39 +532,25 @@ show_extracts() {
         if ps -p "$pid" >/dev/null 2>&1; then
             _blue "PID $pid: $(_text "正在解压" "extracting") $archive，路径=$DOWNLOAD_DIR/$archive"
         else
-            _yellow "PID $pid: $(_text "未运行 ▶ 解压完成，正在清理并从任务列表移除" "not running ▶ completed, cleaning up and removing from task list")"
-            expected_iso="${archive%.7z}.iso"
-            if [ -f "$DOWNLOAD_DIR/$expected_iso" ] || [ -f "$DOWNLOAD_DIR/output/$expected_iso" ]; then
+            expected_iso=$(media_iso_name "$archive")
+            if [[ -s "$DOWNLOAD_DIR/$expected_iso" && -f "$DOWNLOAD_DIR/$archive.extract.ok" &&
+                  $(cat "$DOWNLOAD_DIR/$archive.extract.ok") == "$pid" ]]; then
                 _green "$(_text "解压成功: $expected_iso 已创建" "Extraction successful: $expected_iso created")"
-                if [ -f "$DOWNLOAD_DIR/output/$expected_iso" ]; then
-                    mv "$DOWNLOAD_DIR/output/$expected_iso" "$DOWNLOAD_DIR/" || _red "$(_text "移动ISO文件失败" "Failed to move ISO file")"
-                fi
-                rm -f "$DOWNLOAD_DIR/$archive" "$DOWNLOAD_DIR/${archive}.extract.log" || true
-                rm -rf "$DOWNLOAD_DIR/$archive.log" || true
+                rm -f -- "$DOWNLOAD_DIR/$archive" "$DOWNLOAD_DIR/$archive.extract.log" "$DOWNLOAD_DIR/$archive.log" "$DOWNLOAD_DIR/$archive.extract.ok"
             else
-                _red "$(_text "警告: 解压可能失败，未找到预期的ISO文件" "Warning: Extraction may have failed, expected ISO file not found")"
+                _red "$(_text "解压结果未确认，已保留原始文件" "Extraction unconfirmed, original files retained")"
             fi
-            if [ -d "$DOWNLOAD_DIR/output" ]; then
-                if [ "$(ls -A "$DOWNLOAD_DIR/output" 2>/dev/null)" ]; then
-                    mv "$DOWNLOAD_DIR/output/"* "$DOWNLOAD_DIR" 2>/dev/null || _red "$(_text "移动解压文件失败" "Failed to move extracted files")"
-                fi
-                rm -rf "$DOWNLOAD_DIR/output" || true
-            fi
-            grep -v "^$pid|" "$DECOMPRESS_TASKS" >"$DECOMPRESS_TASKS.tmp" && mv "$DECOMPRESS_TASKS.tmp" "$DECOMPRESS_TASKS"
+            remove_media_task "$DECOMPRESS_TASKS" "$pid"
         fi
     done <"$DECOMPRESS_TASKS"
     if [[ ! -s "$DECOMPRESS_TASKS" ]]; then
         _yellow "$(_text "没有活跃的解压任务" "No active extraction tasks")"
-        >"$DECOMPRESS_TASKS"
-        if [[ -d "$DOWNLOAD_DIR/output" && -z "$(ls -A "$DOWNLOAD_DIR/output" 2>/dev/null)" ]]; then
-            rm -rf "$DOWNLOAD_DIR/output"
-        fi
     fi
 }
 
 delete_extract() {
     reading "$(_text "输入要删除的解压 PID" "Enter extraction PID to delete"): " pid "${MACOS_EXTRACT_PID:-${MACOS_TASK_PID:-}}"
-    if [ -z "$pid" ]; then
+    if ! [[ "$pid" =~ ^[1-9][0-9]+$ ]]; then
         _red "$(_text "未指定解压 PID" "Extraction PID is required")"
         return_action_error; return $?
     fi
@@ -531,13 +560,12 @@ delete_extract() {
     fi
     line=$(grep "^$pid|" "$DECOMPRESS_TASKS")
     archive=${line#*|}
-    expected_iso="${archive%.7z}.iso"
     if ps -p "$pid" >/dev/null 2>&1; then
         kill "$pid" 2>/dev/null && _yellow "$(_text "已终止解压进程 PID=$pid" "Terminated extraction process PID=$pid")" || _red "$(_text "无法终止进程 PID=$pid" "Could not terminate process PID=$pid")"
     fi
-    rm -f "$DOWNLOAD_DIR/$expected_iso" 2>/dev/null
     rm -f "$DOWNLOAD_DIR/$archive.extract.log" 2>/dev/null
-    grep -v "^$pid|" "$DECOMPRESS_TASKS" >"$DECOMPRESS_TASKS.tmp" && mv "$DECOMPRESS_TASKS.tmp" "$DECOMPRESS_TASKS"
+    rm -f -- "$DOWNLOAD_DIR/$archive.extract.ok"
+    remove_media_task "$DECOMPRESS_TASKS" "$pid"
     _green "$(_text "已删除解压任务: $archive，路径=$DOWNLOAD_DIR/$archive" "Deleted extraction task for $archive, path=$DOWNLOAD_DIR/$archive")"
 }
 

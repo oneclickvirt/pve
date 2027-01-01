@@ -9,6 +9,10 @@ case "$major:$VERSION_CODENAME:$architecture" in
     *) echo 'Use Debian 11/12/13 for amd64 PVE 7/8/9, or Debian 12/13 for ARM64 PXVIRT 8/9' >&2; exit 1 ;;
 esac
 export DEBIAN_FRONTEND=noninteractive
+archive_package=7zip
+if [[ "$VERSION_CODENAME" == bullseye ]]; then
+    archive_package=p7zip-full
+fi
 if [[ "$major" == 7 ]]; then
     # Debian 11 security packages moved to the signed Debian archive after LTS.
     # Keep APT signature and package checksum verification enabled.
@@ -22,7 +26,7 @@ chmod 755 /usr/sbin/policy-rc.d
 apt-get update
 apt-get upgrade -y
 apt-get install -y --no-install-recommends ca-certificates curl gnupg systemd-sysv dbus openssh-server \
-    iproute2 iputils-ping procps python3 locales
+    iproute2 iputils-ping procps python3 locales xorriso "$archive_package"
 if [[ "$architecture" == arm64 ]]; then
     # Proxmox does not publish ARM64 packages. PXVIRT is the community fork
     # succeeding Proxmox-Port; record that distinction in every ARM image.

@@ -469,6 +469,19 @@ verify_pve_installation() {
 install_optional_pve_packages() {
     local optional_packages=(postfix open-iscsi)
     local package_name
+    # Installer media tools should never roll back a working PVE installation.
+    if ! command -v xorriso >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove xorriso ||
+            _yellow "xorriso unavailable, Android installers will use the original ISO"
+    fi
+    if ! command -v 7zz >/dev/null 2>&1 && ! command -v 7z >/dev/null 2>&1 && ! command -v 7za >/dev/null 2>&1; then
+        local archive_package=7zip
+        case "$version" in
+            stretch|buster|bullseye) archive_package=p7zip-full ;;
+        esac
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "$archive_package" ||
+            _yellow "7-Zip unavailable, compressed installer images require manual extraction"
+    fi
     if [[ "${PVE_INSTALL_RECOMMENDED_PACKAGES^^}" != "TRUE" ]]; then
         _yellow "Skipping recommended but non-essential packages for a minimal installation: ${optional_packages[*]}"
         _yellow "为保持最小化安装，跳过推荐但非必需的软件包：${optional_packages[*]}"

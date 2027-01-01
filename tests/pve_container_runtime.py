@@ -159,6 +159,7 @@ def main():
             version=dout('dpkg-query','-W','-f=${Version}','pve-manager')
             assert version.startswith(args.major+'.')
             assert dout('dpkg','--print-architecture')==architecture
+            dex('sh','-ec','xorriso -version >/dev/null && (command -v 7zz || command -v 7z) >/dev/null')
             build_info=json.loads(dout('cat','/usr/share/pve-container/build-info.json'))
             assert build_info['distribution']==('pxvirt' if arm else 'proxmox-ve')
             if arm:

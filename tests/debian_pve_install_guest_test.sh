@@ -27,6 +27,9 @@ ip() {
 }
 uname() { echo "$kernel"; }
 pveversion() { echo "pve-manager/$major.4"; }
+xorriso() { :; }
+7z() { :; }
+export -f xorriso 7z
 pvesh() { printf '{"version":"%s.4"}\n' "$major"; }
 dpkg() { :; }
 curl() { echo 'Proxmox'; }
